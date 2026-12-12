@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.82"
+        android:scaleY="0.82">
+        <!-- Aperture ring -->
+        <path
+            android:pathData="M54,22a32,32 0 1,0 0.01,0z"
+            android:strokeColor="#C8A96A"
+            android:strokeWidth="2.2"
+            android:fillColor="#00000000" />
+        <!-- Iris hexagon -->
+        <path
+            android:pathData="M54,34 L72,44.5 L72,63.5 L54,74 L36,63.5 L36,44.5 Z"
+            android:strokeColor="#C8A96A"
+            android:strokeWidth="1.5"
+            android:fillColor="#00000000" />
+        <!-- Blades -->
+        <path
+            android:pathData="M54,34 L44,52 M72,44.5 L52,50 M72,63.5 L52,58 M54,74 L64,56 M36,63.5 L56,58 M36,44.5 L56,50"
+            android:strokeColor="#C8A96A"
+            android:strokeWidth="1.2"
+            android:strokeAlpha="0.85"
+            android:fillColor="#00000000" />
+        <!-- Center glint -->
+        <path
+            android:fillColor="#F4F1EA"
+            android:pathData="M54,51.4a2.6,2.6 0 1,0 0.01,0z" />
+    </group>
+</vector>

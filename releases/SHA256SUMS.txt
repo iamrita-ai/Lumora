@@ -1,0 +1,2 @@
+f1cce3b3f12ab47aaa176529e115b8ebd0494f8fe217f3581b5f4a727aa57d5f  Lumora-1.0.0-debug.apk
+49235cafc6af313c62644a83562cc6bf6c29a9f9c16d84c5a747b7d54b4ce7ba  Lumora-1.0.0.apk
