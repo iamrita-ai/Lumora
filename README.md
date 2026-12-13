@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/feature-graphic.png" alt="Lumora — See Beyond the Frame" width="720"/>
+</p>
+
 # Lumora
 
 **See Beyond the Frame.**
@@ -18,7 +22,10 @@ Lumora is an intelligent Android photography ecosystem: it helps you find the sh
 
 ## Download the APK
 
-The signed APK is committed at [`releases/Lumora-1.0.0.apk`](releases/Lumora-1.0.0.apk).
+The signed APK is committed at [`releases/Lumora-1.0.0.apk`](releases/Lumora-1.0.0.apk)
+(8.3 MB, release-signed, `versionCode 1`). A debug build is provided at
+[`releases/Lumora-1.0.0-debug.apk`](releases/Lumora-1.0.0-debug.apk) alongside
+[`SHA256SUMS`](releases/SHA256SUMS.txt).
 
 - Install on Android 8.0+ (`minSdk 26`). Allow "install from unknown sources" for your browser/file manager.
 - The release build is signed with the included demo keystore (`signing/lumora-release.jks`).
