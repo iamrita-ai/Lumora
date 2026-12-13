@@ -8,6 +8,7 @@ import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import com.serena.lumora.capture.BurstCapturer
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -26,6 +27,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -163,8 +165,15 @@ private fun CameraContent(vm: CameraVm, onOpenLibrary: () -> Unit, onEdit: (Uri,
     val engine = remember { CompositionEngine() }
     val roll = rememberRoll()
     var showTune by remember { mutableStateOf(false) }
+    var showLibPatcher by remember { mutableStateOf(false) }
     var showCoachPanel by remember { mutableStateOf(true) }
     var countdown by remember { mutableIntStateOf(-1) }
+
+    // Restore persisted lib-patcher state and index the LMC8.4 folder once.
+    LaunchedEffect(Unit) {
+        vm.restoreTuning()
+        vm.scanProfileFolder(ctx)
+    }
 
     // ── CameraX binding ─────────────────────────────────────────────────────
     LaunchedEffect(vm.facingFront) {
@@ -270,31 +279,33 @@ private fun CameraContent(vm: CameraVm, onOpenLibrary: () -> Unit, onEdit: (Uri,
         cam.cameraControl.setExposureCompensationIndex(idx)
     }
 
+    // Burst engine: one shutter press fires the HDR+ stack and saves the
+    // *processed* frame, so the file on disk carries the Lumora look.
+    val engineRef = remember { BurstCapturer(ctx, ctx.applicationContext as com.serena.lumora.LumoraApplication) }
+
     fun doCapture() {
         val cap = imageCapture ?: return
+        val cam = camera ?: return
         if (vm.busy) return
         vm.busy = true
-        val file = File(Media.capturesDir(ctx), "LUM_${System.currentTimeMillis()}.jpg")
-        val opts = ImageCapture.OutputFileOptions.Builder(file).build()
         cap.flashMode = when (vm.flash) {
             "on" -> ImageCapture.FLASH_MODE_ON
             "auto" -> ImageCapture.FLASH_MODE_AUTO
             else -> ImageCapture.FLASH_MODE_OFF
         }
-        cap.takePicture(opts, ContextCompat.getMainExecutor(ctx), object : ImageCapture.OnImageSavedCallback {
-            override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                scope.launch {
-                    vm.finalizeCapture(ctx, file, vm.caps.cameraId, vm.caps.lensLabel)
-                    vm.busy = false
-                }
-            }
-
-            override fun onError(exception: ImageCaptureException) {
+        scope.launch {
+            try {
+                val result = engineRef.captureBurst(cam, cap, lifecycle, vm.shotOptions())
+                vm.lastBurstReport =
+                    "${result.frameCount} frames · ${result.alignedFrames} aligned · ${result.mergeMs} ms · " +
+                        "${result.width}×${result.height}"
+                vm.finalizeCapture(ctx, result.outputFile, vm.caps.cameraId, vm.caps.lensLabel)
+            } catch (t: Throwable) {
+                vm.notice = "Burst capture failed: ${t.message ?: "unknown error"}"
+            } finally {
                 vm.busy = false
-                vm.notice = "Capture failed: ${exception.message}"
-                file.delete()
             }
-        })
+        }
     }
 
     fun startTimerCapture() {
@@ -328,6 +339,13 @@ private fun CameraContent(vm: CameraVm, onOpenLibrary: () -> Unit, onEdit: (Uri,
                     detectTransformGestures { _, _, zoomChange, _ ->
                         vm.setZoom(vm.requestedZoom * zoomChange)
                     }
+                }
+                .pointerInput(Unit) {
+                    // LMC gesture: double-tap the viewfinder next to the shutter to
+                    // pull the next config out of the internal LMC8.4 folder.
+                    detectTapGestures(onDoubleTap = {
+                        vm.notice = vm.loadNextProfile(ctx)
+                    })
                 },
             update = { view ->
                 previewUseCase?.setSurfaceProvider(view.surfaceProvider)
@@ -433,6 +451,52 @@ private fun CameraContent(vm: CameraVm, onOpenLibrary: () -> Unit, onEdit: (Uri,
             }
         }
 
+        // ── LMC quick toggles (HDR / AWB / RES / Color Transform) ─────────
+        Row(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 62.dp)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            QuickToggle(
+                label = when (vm.hdrQuick) { "hdr2" -> "HDR²"; "hdr1" -> "HDR¹"; else -> "HDR·OFF" },
+                active = vm.hdrQuick != "off",
+                onClick = { vm.cycleHdr() }
+            )
+            Spacer(Modifier.width(7.dp))
+            QuickToggle(
+                label = when (vm.awbQuick) {
+                    "auto" -> "AWB"
+                    "daylight" -> "☀"
+                    "cloudy" -> "☁"
+                    "incandescent" -> "💡"
+                    else -> "AWB·M"
+                },
+                active = vm.awbQuick != "auto",
+                onClick = { vm.cycleAwb() }
+            )
+            Spacer(Modifier.width(7.dp))
+            QuickToggle(
+                label = when (vm.resQuick) { "up1" -> "RES 2×"; "up2" -> "RES 4×"; else -> "RES 1×" },
+                active = vm.resQuick != "native",
+                onClick = { vm.cycleRes() }
+            )
+            Spacer(Modifier.width(7.dp))
+            QuickToggle(
+                label = "CT",
+                active = vm.colorTransform,
+                onClick = { vm.toggleColorTransform() }
+            )
+            Spacer(Modifier.width(7.dp))
+            QuickToggle(
+                label = "${vm.burstFrames}×",
+                active = vm.burstFrames > 1,
+                onClick = { vm.cycleBurst() }
+            )
+        }
+
         // ── Capture row ───────────────────────────────────────────────────
         Row(
             Modifier
@@ -474,8 +538,31 @@ private fun CameraContent(vm: CameraVm, onOpenLibrary: () -> Unit, onEdit: (Uri,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             IconButton(onClick = { showTune = true }) { Icon(Icons.Filled.Build, "Manual controls", tint = Bone) }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(9.dp))
+                    .border(1.dp, Gold.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
+                    .clickable { showLibPatcher = true }
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
+            ) { Text("LIB", style = LumoraType.micro, color = Gold) }
             IconButton(onClick = { vm.coachEnabled = !vm.coachEnabled }) {
                 Icon(Icons.Filled.Star, "Coach", tint = if (vm.coachEnabled) Gold else BoneDim)
+            }
+        }
+
+        if (vm.busy) {
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Ink.copy(alpha = 0.82f))
+                    .border(1.dp, Gold.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    "Capturing ${vm.burstFrames}-frame ${vm.hdrQuick.uppercase()} stack…",
+                    style = LumoraType.micro, color = Gold
+                )
             }
         }
 
@@ -505,6 +592,15 @@ private fun CameraContent(vm: CameraVm, onOpenLibrary: () -> Unit, onEdit: (Uri,
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             TuneSheet(vm = vm, onClose = { showTune = false })
+        }
+
+        AnimatedVisibility(
+            visible = showLibPatcher,
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            LibPatcherSheet(vm = vm, onClose = { showLibPatcher = false })
         }
 
         if (vm.showResult && vm.lastCapture != null) {
@@ -744,6 +840,100 @@ private fun TuneSheet(vm: CameraVm, onClose: () -> Unit) {
         Spacer(Modifier.height(30.dp))
     }
 }
+
+/** Small pill toggle used by the LMC quick bar. */
+@Composable
+private fun QuickToggle(label: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (active) Gold else Ink.copy(alpha = 0.55f))
+            .border(1.dp, if (active) Gold else LineStrong, RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(label, style = LumoraType.micro, color = if (active) Ink else Bone)
+    }
+}
+
+/** Lib Patcher: the real tuning that is baked into every saved frame. */
+@Composable
+private fun LibPatcherSheet(vm: CameraVm, onClose: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val t = vm.tuning
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .height(520.dp)
+            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+            .background(Ink)
+            .border(1.dp, Line, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Lib Patcher", style = LumoraType.title)
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close", tint = Bone) }
+        }
+        Text("Applied to every saved frame · profile ${vm.loadedProfile?.name ?: "none"}", style = LumoraType.micro, color = BoneDim)
+        Spacer(Modifier.height(10.dp))
+
+        LumoraLabel("TONE")
+        LabeledSlider("Exposure", "${String.format("%+.2f", t.exposure)} EV", t.exposure, -2f, 2f, Gold) { vm.updateTuning(t.copy(exposure = it)) }
+        LabeledSlider("Contrast", fmt(t.contrast), t.contrast, -1f, 1f, Gold) { vm.updateTuning(t.copy(contrast = it)) }
+        LabeledSlider("Shadows lift", fmt(t.shadows), t.shadows, -1f, 1f, Gold) { vm.updateTuning(t.copy(shadows = it)) }
+        LabeledSlider("Highlight recovery", fmt(t.highlights), t.highlights, -1f, 1f, Gold) { vm.updateTuning(t.copy(highlights = it)) }
+        LabeledSlider("Saturation", fmt(t.saturation), t.saturation, -1f, 1f, Gold) { vm.updateTuning(t.copy(saturation = it)) }
+        LabeledSlider("Vibrance", fmt(t.vibrance), t.vibrance, -1f, 1f, Gold) { vm.updateTuning(t.copy(vibrance = it)) }
+
+        Spacer(Modifier.height(8.dp))
+        LumoraLabel("AWB GAINS (LIB PATCHER)")
+        LabeledSlider("Red gain", "×${"%.2f".format(t.awbR)}", t.awbR, 0.6f, 1.5f, Gold) { vm.updateTuning(t.copy(awbR = it)) }
+        LabeledSlider("Green gain", "×${"%.2f".format(t.awbG)}", t.awbG, 0.6f, 1.5f, Gold) { vm.updateTuning(t.copy(awbG = it)) }
+        LabeledSlider("Blue gain", "×${"%.2f".format(t.awbB)}", t.awbB, 0.6f, 1.5f, Gold) { vm.updateTuning(t.copy(awbB = it)) }
+        LabeledSlider("Warmth", fmt(t.warmth), t.warmth, -1f, 1f, Gold) { vm.updateTuning(t.copy(warmth = it)) }
+
+        Spacer(Modifier.height(8.dp))
+        LumoraLabel("DETAIL")
+        LabeledSlider("Sharpness", "${(t.sharpen * 100).toInt()}%", t.sharpen, 0f, 1f, Bone) { vm.updateTuning(t.copy(sharpen = it)) }
+        LabeledSlider("Luma denoise", "${(t.denoiseLuma * 100).toInt()}%", t.denoiseLuma, 0f, 1f, Bone) { vm.updateTuning(t.copy(denoiseLuma = it)) }
+        LabeledSlider("Chroma denoise", "${(t.denoiseChroma * 100).toInt()}%", t.denoiseChroma, 0f, 1f, Bone) { vm.updateTuning(t.copy(denoiseChroma = it)) }
+
+        Spacer(Modifier.height(8.dp))
+        LumoraLabel("SENSOR NOISE MODEL")
+        LabeledSlider("Read noise", "${"%.3f".format(t.noiseRead)}", t.noiseRead, 0f, 0.1f, Bone) { vm.updateTuning(t.copy(noiseRead = it)) }
+        LabeledSlider("Shot noise", "${"%.3f".format(t.noiseShot)}", t.noiseShot, 0f, 0.15f, Bone) { vm.updateTuning(t.copy(noiseShot = it)) }
+        LabeledSlider("Black level", "${"%.3f".format(t.blackLevel)}", t.blackLevel, -0.1f, 0.1f, Bone) { vm.updateTuning(t.copy(blackLevel = it)) }
+
+        Spacer(Modifier.height(12.dp))
+        LumoraLabel("LMC8.4 FOLDER")
+        Text(
+            "Profiles live in ${"LMC8.4"} inside app storage. Double-tap the viewfinder to load the next one. " +
+                "XML values Lumora cannot honour are kept in the file and listed, never silently applied.",
+            style = LumoraType.micro, color = BoneDim
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (vm.profileFiles.isEmpty()) "Folder empty" else vm.profileFiles.joinToString(" · "),
+            style = LumoraType.micro, color = Gold
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = { vm.notice = vm.saveProfileToFolder(ctx, vm.activeProfileName.ifBlank { "Lumora ${System.currentTimeMillis() % 10000}" }) },
+                colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Ink)
+            ) { Text("Save profile") }
+            Button(
+                onClick = { vm.notice = vm.loadNextProfile(ctx) },
+                colors = ButtonDefaults.buttonColors(containerColor = LineStrong, contentColor = Bone)
+            ) { Text("Load next") }
+        }
+        Spacer(Modifier.height(30.dp))
+    }
+}
+
+private fun fmt(v: Float): String = String.format("%+.2f", v)
 
 @Composable
 private fun SettingRow(title: String, value: String, onChange: (Boolean) -> Unit) {

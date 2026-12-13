@@ -13,8 +13,8 @@ android {
         applicationId = "com.serena.lumora"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         vectorDrawables { useSupportLibrary = true }
         resourceConfigurations += listOf("en")
     }
@@ -56,6 +56,16 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+
+    testOptions {
+        unitTests {
+            all {
+                it.maxHeapSize = "720m"
+                it.jvmArgs("-XX:MaxMetaspaceSize=256m")
+            }
+            isIncludeAndroidResources = false
+        }
+    }
 
     buildFeatures { compose = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
@@ -102,4 +112,6 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    testImplementation("junit:junit:4.13.2")
 }

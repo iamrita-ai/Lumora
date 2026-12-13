@@ -37,4 +37,29 @@ class SettingsStore(ctx: Context) {
     var tourSeen: Boolean
         get() = sp.getBoolean("tour", false)
         set(v) = sp.edit().putBoolean("tour", v).apply()
+
+    // ── LMC-style engine defaults (persisted across launches) ───────────────
+    var burstFrames: Int               // 1..9
+        get() = sp.getInt("burstFrames", 5)
+        set(v) = sp.edit().putInt("burstFrames", v.coerceIn(1, 9)).apply()
+
+    var hdrQuick: String               // hdr1 | hdr2 | off
+        get() = sp.getString("hdrQuick", "hdr2") ?: "hdr2"
+        set(v) = sp.edit().putString("hdrQuick", v).apply()
+
+    var awbQuick: String               // auto | incandescent | daylight | cloudy | custom
+        get() = sp.getString("awbQuick", "auto") ?: "auto"
+        set(v) = sp.edit().putString("awbQuick", v).apply()
+
+    var resQuick: String               // native | up1 | up2
+        get() = sp.getString("resQuick", "native") ?: "native"
+        set(v) = sp.edit().putString("resQuick", v).apply()
+
+    var colorTransform: Boolean
+        get() = sp.getBoolean("colorTransform", true)
+        set(v) = sp.edit().putBoolean("colorTransform", v).apply()
+
+    var tuningJson: String
+        get() = sp.getString("tuningJson", "") ?: ""
+        set(v) = sp.edit().putString("tuningJson", v).apply()
 }

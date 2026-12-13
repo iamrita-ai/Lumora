@@ -14,7 +14,7 @@ Lumora is an intelligent Android photography ecosystem: it helps you find the sh
 | **Package** | `com.serena.lumora` |
 | **Category** | Photography |
 | **Tagline** | See Beyond the Frame. |
-| **Version** | 1.0.0 (versionCode 1) |
+| **Version** | 1.1.0 (versionCode 2) |
 | **Min SDK / Target SDK** | 26 / 34 |
 | **Stack** | Kotlin · Jetpack Compose · CameraX + Camera2 interop · Room · Coil · kotlinx-serialization |
 
@@ -22,10 +22,35 @@ Lumora is an intelligent Android photography ecosystem: it helps you find the sh
 
 ## Download the APK
 
-The signed APK is committed at [`releases/Lumora-1.0.0.apk`](releases/Lumora-1.0.0.apk)
-(8.3 MB, release-signed, `versionCode 1`). A debug build is provided at
-[`releases/Lumora-1.0.0-debug.apk`](releases/Lumora-1.0.0-debug.apk) alongside
-[`SHA256SUMS`](releases/SHA256SUMS.txt).
+The signed APK is committed at [`releases/Lumora-1.1.0.apk`](releases/Lumora-1.1.0.apk)
+(release-signed, `versionCode 2`). The original v1 build stays available at
+[`releases/Lumora-1.0.0.apk`](releases/Lumora-1.0.0.apk), and `SHA256SUMS.txt` covers every asset.
+
+### What changed in 1.1.0 — the computational camera
+v1 took a single frame and applied a look afterwards. 1.1.0 captures and processes like a
+GCam-class camera (LMC 8.4 mechanics):
+
+- **Multi-frame HDR+ burst** — one shutter press fires 3–9 bracketed exposures
+  (GCam-style negative EV stack), aligns every frame to the reference with a dense
+  L1 search (hand-held motion up to 40% of the frame), rejects mis-registered frames,
+  then merge-weights them per 16-px tile by local variance with a highlight-clip penalty.
+  Shadows lift, highlights recover, noise averages down — in the saved file, not just the preview.
+- **Lib Patcher** — exposure, contrast, shadows/highlights, saturation, vibrance, warmth,
+  per-channel AWB gains, sharpness, luma/chroma denoise, a sensor noise model (read + shot
+  noise, black level) that drives the merge confidence. Every value is applied to pixels.
+- **LMC8.4 folder** — profiles are read from an app-internal `LMC8.4` directory.
+  **Double-tap the viewfinder** to load the next profile (repeat to cycle). LMC-style XML
+  is parsed for the parameters Lumora can honour; anything it cannot (`sabre_*`,
+  `rangefinder_*`, engine modules) is listed as unmapped and left untouched in the file.
+  `.lumora.json` profiles round-trip every tuning value.
+- **Viewfinder quick toggles** — `HDR¹ / HDR² / OFF`, `AWB` (auto ☀ ☁ 💡 manual),
+  `RES 1× / 2× / 4×` upscaling, `CT` colour transform, and burst length `3× / 5× / 7× / 9×`.
+- **Results are honest** — the saved JPEG is the merged, toned, graded frame. The
+  post-capture card reports frame count, how many frames aligned, merge time and final
+  resolution. EV brackets use the device's true `CONTROL_AE_COMPENSATION_STEP`.
+- 13 unit tests cover the pipeline (alignment, warp direction, merge clamping, tone
+  neutrality, EV doubling, resampling) and the LMC XML bridge (clamping of hostile
+  values, unmapped-parameter reporting, JSON round-trip).
 
 - Install on Android 8.0+ (`minSdk 26`). Allow "install from unknown sources" for your browser/file manager.
 - The release build is signed with the included demo keystore (`signing/lumora-release.jks`).

@@ -13,8 +13,12 @@ import com.serena.lumora.LumoraApplication
 import com.serena.lumora.data.config.CaptureSettings
 import com.serena.lumora.data.config.DeviceInfo
 import com.serena.lumora.data.config.FilmSettings
+import com.serena.lumora.data.config.LmcProfile
+import com.serena.lumora.data.config.LmcProfileStore
 import com.serena.lumora.data.config.LumoraConfig
 import com.serena.lumora.data.config.LumoraJson
+import com.serena.lumora.data.config.TuningSettings
+import com.serena.lumora.capture.BurstCapturer
 import com.serena.lumora.data.db.CaptureEntity
 import com.serena.lumora.data.db.ProfileEntity
 import com.serena.lumora.data.exif.ExifReader
@@ -64,6 +68,21 @@ class CameraVm(private val app: LumoraApplication) : ViewModel() {
     var manualIso by mutableIntStateOf(400)
     var shutterMode by mutableStateOf("auto")
     var manualShutterMs by mutableIntStateOf(125)
+
+    // ── LMC-style engine state ──────────────────────────────────────────────
+    /** Burst length for the HDR+ stack. 1..9; GCam-class engines default to 5-9. */
+    var burstFrames by mutableIntStateOf(settings.burstFrames)
+    /** hdr1 = light, hdr2 = full stack, off = single frame. */
+    var hdrQuick by mutableStateOf(settings.hdrQuick)
+    var awbQuick by mutableStateOf(settings.awbQuick)
+    var resQuick by mutableStateOf(settings.resQuick)
+    var colorTransform by mutableStateOf(settings.colorTransform)
+    /** Lib Patcher values, applied to every saved frame. */
+    var tuning by mutableStateOf(TuningSettings())
+    /** Profile currently living in LMC8.4, if any was loaded. */
+    var loadedProfile by mutableStateOf<LmcProfile?>(null)
+    var profileFiles by mutableStateOf<List<String>>(emptyList())
+    var lastBurstReport by mutableStateOf("")
 
     // ── Look / preset ───────────────────────────────────────────────────────
     var presetId by mutableStateOf("none")
@@ -260,6 +279,157 @@ class CameraVm(private val app: LumoraApplication) : ViewModel() {
      * Persists a captured JPEG: reads real EXIF, records the full Lumora recipe
      * and stores relative references. The original file is never modified.
      */
+    // ── LMC engine: quick toggles, lib patcher, LMC8.4 profiles ─────────────
+
+    fun cycleHdr() {
+        hdrQuick = when (hdrQuick) {
+            "hdr2" -> "hdr1"
+            "hdr1" -> "off"
+            else -> "hdr2"
+        }
+        settings.hdrQuick = hdrQuick
+    }
+
+    fun cycleAwb() {
+        awbQuick = when (awbQuick) {
+            "auto" -> "daylight"
+            "daylight" -> "cloudy"
+            "cloudy" -> "incandescent"
+            "incandescent" -> "custom"
+            else -> "auto"
+        }
+        settings.awbQuick = awbQuick
+        // quick AWB maps to real lib-patcher gains
+        when (awbQuick) {
+            "daylight" -> tuning = tuning.copy(warmth = 0.12f, awbR = 1.03f, awbB = 0.97f)
+            "cloudy" -> tuning = tuning.copy(warmth = 0.26f, awbR = 1.07f, awbB = 0.93f)
+            "incandescent" -> tuning = tuning.copy(warmth = -0.3f, awbR = 0.92f, awbB = 1.1f)
+            "auto" -> tuning = tuning.copy(warmth = 0f, awbR = 1f, awbG = 1f, awbB = 1f)
+            else -> Unit // custom is set in the lib patcher panel
+        }
+        persistTuning()
+    }
+
+    fun cycleRes() {
+        resQuick = when (resQuick) {
+            "native" -> "up1"
+            "up1" -> "up2"
+            else -> "native"
+        }
+        settings.resQuick = resQuick
+    }
+
+    fun toggleColorTransform() {
+        colorTransform = !colorTransform
+        settings.colorTransform = colorTransform
+    }
+
+    fun cycleBurst() {
+        burstFrames = when (burstFrames) {
+            3 -> 5
+            5 -> 7
+            7 -> 9
+            else -> 3
+        }
+        settings.burstFrames = burstFrames
+        tuning = tuning.copy(frames = burstFrames)
+        persistTuning()
+    }
+
+    fun updateTuning(update: TuningSettings) {
+        tuning = update
+        persistTuning()
+    }
+
+    private fun persistTuning() {
+        runCatching { settings.tuningJson = LumoraJson.compact.encodeToString(TuningSettings.serializer(), tuning) }
+    }
+
+    fun restoreTuning() {
+        val stored = settings.tuningJson
+        if (stored.isNotBlank()) {
+            runCatching {
+                tuning = LumoraJson.compact.decodeFromString(TuningSettings.serializer(), stored)
+            }
+        }
+        tuning = tuning.copy(frames = burstFrames, hdr = hdrQuick)
+    }
+
+    /** Re-scans the internal `LMC8.4` folder (double-tap on the viewfinder). */
+    fun scanProfileFolder(ctx: Context) {
+        profileFiles = LmcProfileStore.list(ctx).map { it.name }
+    }
+
+    /**
+     * Loads the first profile in the internal `LMC8.4` folder — the double-tap action.
+     * Cycles through the folder when several configs are present so the gesture is
+     * repeatable without opening a file manager.
+     */
+    fun loadNextProfile(ctx: Context): String {
+        val files = LmcProfileStore.list(ctx)
+        if (files.isEmpty()) {
+            return "No profile in the LMC8.4 folder. Add an .xml or .lumora.json config, then double-tap again."
+        }
+        val current = loadedProfile?.name
+        val idx = files.indexOfFirst { it.nameWithoutExtension == current || it.name == current }
+        val next = files[(idx + 1) % files.size]
+        val p = LmcProfileStore.read(next)
+        loadedProfile = p
+        profileFiles = files.map { it.name }
+        tuning = TuningSettings.ofProfile(p)
+        burstFrames = p.frames
+        hdrQuick = p.hdr
+        settings.burstFrames = burstFrames
+        settings.hdrQuick = hdrQuick
+        persistTuning()
+        val missing = if (p.unmapped.isEmpty()) "" else " · ${p.unmapped.size} unmapped param${if (p.unmapped.size == 1) "" else "s"} kept in XML only"
+        return "Loaded ${p.name} (${p.frames} frames, $hdrQuick)$missing"
+    }
+
+    /** Exports the current lib-patcher state into the LMC8.4 folder. */
+    fun saveProfileToFolder(ctx: Context, name: String): String {
+        val p = LmcProfile(
+            name = name,
+            source = "lumora",
+            createdAt = System.currentTimeMillis(),
+            deviceHint = android.os.Build.MODEL ?: "",
+            frames = burstFrames,
+            hdr = hdrQuick,
+            exposure = tuning.exposure, contrast = tuning.contrast,
+            shadows = tuning.shadows, highlights = tuning.highlights,
+            saturation = tuning.saturation + film.saturation,
+            vibrance = tuning.vibrance,
+            warmth = tuning.warmth + film.warmth,
+            awbR = tuning.awbR, awbG = tuning.awbG, awbB = tuning.awbB,
+            sharpen = tuning.sharpen, denoiseLuma = tuning.denoiseLuma, denoiseChroma = tuning.denoiseChroma,
+            noiseRead = tuning.noiseRead, noiseShot = tuning.noiseShot, blackLevel = tuning.blackLevel,
+            filter = film.filter, fade = film.fade, grain = film.grain,
+            vignette = film.vignette, bloom = film.bloom
+        )
+        val f = LmcProfileStore.writeJson(ctx, p)
+        profileFiles = LmcProfileStore.list(ctx).map { it.name }
+        return "Saved ${f.name} to the LMC8.4 folder."
+    }
+
+    /** Builds the per-shot token the BurstCapturer consumes. */
+    fun shotOptions(): BurstCapturer.ShotOptions {
+        val awbTuned = tuning
+        val ctBoost = if (colorTransform) 0.05f else 0f
+        return BurstCapturer.ShotOptions(
+            frames = burstFrames,
+            hdr = hdrQuick,
+            awb = awbQuick,
+            res = resQuick,
+            colorTransform = colorTransform,
+            exposureComp = evComp,
+            tuning = awbTuned.copy(
+                hdr = hdrQuick,
+                frames = burstFrames,
+                vibrance = (awbTuned.vibrance + ctBoost).coerceIn(-1f, 1f)
+            )
+        )
+    }
+
     suspend fun finalizeCapture(ctx: Context, file: File, cameraId: String, lensLabel: String): Long = withContext(Dispatchers.IO) {
         val uri = Uri.fromFile(file)
         val exif = ExifReader.readFile(file.absolutePath)
